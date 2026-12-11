@@ -1,6 +1,6 @@
 script_name("SA Mobile Tools")
 script_author("SA Mobile")
-script_version("2.0.0")
+script_version("2.0.1")
 script_description("Hit markers, custom combat sounds, weather and time, field of view, chat tools and reconnect.")
 
 -- Official SA Mobile companion script. It never hooks game functions: crosshair position,
@@ -11,7 +11,7 @@ local hasEvents, sampev = pcall(require, "samp.events")
 local hasIcons, icons = pcall(require, "fAwesome6_solid")
 local ffi = require("ffi")
 
-local VERSION = "2.0.0"
+local VERSION = "2.0.1"
 local PREFIX = "{C2222A}[SA Mobile]{FFFFFF} "
 local MUTED = "{A8A0A2}"
 local VALUE = "{FF6B70}"
@@ -787,7 +787,7 @@ if hasImgui then
                 commandBuffers[entry.key] = buffer
             end
             local valid = validCommand(ffi.string(buffer))
-            row(entry.label, valid and nil or "Must start with / and have no spaces.", width, function()
+            row(entry.label, (not valid) and "Must start with / and have no spaces." or nil, width, function()
                 imgui.PushItemWidth(width)
                 if not valid then imgui.PushStyleColor(imgui.Col.FrameBg, imgui.ImVec4(0.8, 0.15, 0.18, 0.35)) end
                 imgui.InputText("##cmd_" .. entry.key, buffer, ffi.sizeof(buffer))
@@ -890,7 +890,7 @@ if hasImgui then
         local windowHeight = math.min(520 * scale, height * 0.9)
         imgui.SetNextWindowPos(imgui.ImVec2(width / 2, height / 2), imgui.Cond.Appearing, imgui.ImVec2(0.5, 0.5))
         imgui.SetNextWindowSize(imgui.ImVec2(windowWidth, windowHeight), imgui.Cond.Always)
-        if imgui.Begin("##samobile_tools", menuOpen, imgui.WindowFlags.NoTitleBar + imgui.WindowFlags.NoResize + imgui.WindowFlags.NoCollapse + imgui.WindowFlags.NoScrollbar) then
+        if imgui.Begin("##samobile_tools", menuOpen, imgui.WindowFlags.NoTitleBar + imgui.WindowFlags.NoResize + imgui.WindowFlags.NoCollapse + imgui.WindowFlags.NoScrollbar + imgui.WindowFlags.NoMove) then
             local sidebarWidth = 190 * scale
             local drawList = imgui.GetWindowDrawList()
             local origin = imgui.GetWindowPos()
@@ -934,6 +934,10 @@ if hasImgui then
             imgui.BeginChild("##content", imgui.ImVec2(windowWidth - contentX - 16 * scale, windowHeight - 92 * scale), false)
             entry.draw()
             imgui.Dummy(imgui.ImVec2(0, 12 * scale))
+            -- Touch scrolling: dragging anywhere that is not a control scrolls the page.
+            if imgui.IsWindowHovered() and imgui.IsMouseDragging(0, 4) and not imgui.IsAnyItemActive() then
+                imgui.SetScrollY(imgui.GetScrollY() - imgui.GetIO().MouseDelta.y)
+            end
             imgui.EndChild()
         end
         imgui.End()
