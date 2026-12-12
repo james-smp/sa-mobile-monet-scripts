@@ -1,16 +1,14 @@
 script_name("SA Mobile Tools")
 script_author("SA Mobile")
-script_version("3.1.0")
-script_description("Hit markers, damage numbers, custom combat sounds, weather and time lock, field of view, aspect ratio, crosshair, sensitivity, draw distance, chat tools and reconnect.")
+script_version("3.2.0")
+script_description("Hit markers, damage numbers, custom combat sounds, weather and time lock, field of view, draw distance, chat tools and reconnect.")
 
 --[[
     SA Mobile Tools 3
 
-    Companion script for the SA Mobile client (MonetLoader 3.8 + mimgui) with every GameFixer
-    feature. Aspect ratio, crosshair position, aim sensitivity and draw distance stay off until
-    turned on, because the client has its own settings for them; while on, the script's value
-    wins. Their hooks are installed only when first needed and always call the saved original,
-    never the hooked function, which is what made GameFixer recurse and crash.
+    Companion script for the SA Mobile client (MonetLoader 3.8 + mimgui) with the GameFixer
+    features. Crosshair position, aspect ratio and aim sensitivity are left to the client's own
+    Settings. Draw distance stays untouched until turned on.
 
     Settings live in monetloader/samobile/tools.json; v2 settings carry over.
 ]]
@@ -18,11 +16,10 @@ script_description("Hit markers, damage numbers, custom combat sounds, weather a
 local has_imgui, imgui = pcall(require, "mimgui")
 local has_events, sampev = pcall(require, "samp.events")
 local has_icons, fa = pcall(require, "fAwesome6_solid")
-local has_hook, monethook = pcall(require, "monethook")
 local has_memory, samemory = pcall(require, "SAMemory")
 local ffi = require("ffi")
 
-local VERSION = "3.1.0"
+local VERSION = "3.2.0"
 
 local WORK_DIR = getWorkingDirectory()
 local DATA_DIR = WORK_DIR .. "/samobile"
@@ -76,12 +73,6 @@ local DEFAULTS = {
     hour = -1,
     minute = 0,
     fov = 70,
-    aspect = 1.0,
-    crosshair = 0,
-    crosshairX = 0.5185,
-    crosshairY = 0.438,
-    sensitivityOn = false,
-    sensitivity = 100,
     drawDistanceOn = false,
     drawDistance = 900,
     reconnectDelay = 0,
@@ -433,133 +424,37 @@ function camera.restore()
     if cfg.fov > 70 then cameraSetLerpFov(70, 70, 1000, true) end
 end
 
---[[ Game overrides ]]----------------------------------------------------------------------------
--- Aspect ratio, crosshair position, aim sensitivity and draw distance. Each one is untouched
--- until turned on. Hooks go in on first use and call the saved original pointer.
+--[[ Draw distance ]]-----------------------------------------------------------------------------
+-- Untouched until turned on. The game's own far plane is saved first and put back when the
+-- option is turned off or the script unloads.
 
-local game = rawget(_G, "gta")
-
-if game then
-    pcall(ffi.cdef, [[
-        typedef struct RwRect RwRect;
-        typedef struct RwCamera RwCamera;
-        void _Z10CameraSizeP8RwCameraP6RwRectff(RwCamera *camera, RwRect *rect, float unk, float aspect);
-        float _ZN7CCamera22m_f3rdPersonCHairMultXE;
-        float _ZN7CCamera22m_f3rdPersonCHairMultYE;
-        void _ZN4CHud14DrawCrossHairsEv();
-        float AIMWEAPON_STICK_SENS;
-    ]])
-end
-
-local function symbol_ok(name)
-    return game ~= nil and (pcall(function() return game[name] end))
-end
-
-local tweak = {
-    can_aspect = has_hook and symbol_ok("_Z10CameraSizeP8RwCameraP6RwRectff"),
-    can_crosshair = has_hook and symbol_ok("_ZN4CHud14DrawCrossHairsEv") and symbol_ok("_ZN7CCamera22m_f3rdPersonCHairMultXE"),
-    can_sensitivity = symbol_ok("AIMWEAPON_STICK_SENS"),
-    can_draw_distance = false,
-    aspect_original = nil,
-    crosshair_original = nil,
-    game_far_plane = nil,
-}
-
-local GAME_CROSSHAIR_X, GAME_CROSSHAIR_Y = 0.5185, 0.438
-local CROSSHAIR_OFF, CROSSHAIR_AUTO, CROSSHAIR_CUSTOM = 0, 1, 2
-
--- Crosshair height that lines up with the aim point at each aspect ratio (GameFixer's table).
-local AUTO_CROSSHAIR_Y = {
-    [10] = 0.438, [11] = 0.448, [12] = 0.452, [13] = 0.455, [14] = 0.460, [15] = 0.463,
-    [16] = 0.465, [17] = 0.467, [18] = 0.470, [19] = 0.470, [20] = 0.472, [21] = 0.474,
-    [22] = 0.475, [23] = 0.476, [24] = 0.477, [25] = 0.478, [26] = 0.478, [27] = 0.478,
-    [28] = 0.479, [29] = 0.480, [30] = 0.481,
-}
+local distance = { available = false, game_value = nil }
 
 if has_memory then
-    tweak.can_draw_distance = pcall(function()
+    distance.available = pcall(function()
         samemory.require("CCamera")
         assert(samemory.camera ~= nil)
     end)
 end
 
-function tweak.crosshair_target()
-    if cfg.crosshair == CROSSHAIR_CUSTOM then return cfg.crosshairX, cfg.crosshairY end
-    if cfg.crosshair == CROSSHAIR_AUTO then
-        local step = math.max(10, math.min(30, math.floor(cfg.aspect * 10 + 0.5)))
-        return step == 30 and 0.519 or GAME_CROSSHAIR_X, AUTO_CROSSHAIR_Y[step]
-    end
-    return nil
-end
-
-function tweak.hook_aspect()
-    if tweak.aspect_original or not tweak.can_aspect then return end
-    local ok, original = pcall(function()
-        local saved
-        saved = monethook.new("void(*)(RwCamera *camera, RwRect *rect, float unk, float aspect)",
-            function(camera_ptr, rect, unk, aspect)
-                local ratio = cfg.aspect
-                if ratio > 1.001 then aspect = 2.1 / ratio end
-                return saved(camera_ptr, rect, unk, aspect)
-            end,
-            ffi.cast("uintptr_t", ffi.cast("void*", game._Z10CameraSizeP8RwCameraP6RwRectff)))
-        return saved
-    end)
-    if ok then tweak.aspect_original = original else tweak.can_aspect = false end
-end
-
-function tweak.hook_crosshair()
-    if tweak.crosshair_original or not tweak.can_crosshair then return end
-    local ok, original = pcall(function()
-        local saved
-        saved = monethook.new("void(*)()", function()
-            local x, y = tweak.crosshair_target()
-            if not x then return saved() end
-            local old_x, old_y = game._ZN7CCamera22m_f3rdPersonCHairMultXE, game._ZN7CCamera22m_f3rdPersonCHairMultYE
-            game._ZN7CCamera22m_f3rdPersonCHairMultXE = x
-            game._ZN7CCamera22m_f3rdPersonCHairMultYE = y
-            saved()
-            game._ZN7CCamera22m_f3rdPersonCHairMultXE = old_x
-            game._ZN7CCamera22m_f3rdPersonCHairMultYE = old_y
-        end, ffi.cast("uintptr_t", ffi.cast("void*", game._ZN4CHud14DrawCrossHairsEv)))
-        return saved
-    end)
-    if ok then tweak.crosshair_original = original else tweak.can_crosshair = false end
-end
-
--- Installs the hooks the saved settings need. Called once at start and after each change.
-function tweak.refresh()
-    if cfg.aspect > 1.001 then tweak.hook_aspect() end
-    if cfg.crosshair ~= CROSSHAIR_OFF then tweak.hook_crosshair() end
-end
-
--- Values the game may reset on its own are written every frame while their option is on.
-function tweak.tick()
-    if cfg.sensitivityOn and tweak.can_sensitivity then
-        game.AIMWEAPON_STICK_SENS = 0.001 + cfg.sensitivity / 3000
-    end
-    if tweak.can_draw_distance then
-        local rw = samemory.camera.pRwCamera
-        if rw == nil then return end -- no RenderWare camera yet (NULL pointer)
-        if cfg.drawDistanceOn then
-            if not tweak.game_far_plane then tweak.game_far_plane = rw.farplane end
-            rw.farplane = cfg.drawDistance
-        elseif tweak.game_far_plane then
-            rw.farplane = tweak.game_far_plane
-            tweak.game_far_plane = nil
-        end
+-- Written every frame while on, because the game resets it.
+function distance.tick()
+    if not distance.available then return end
+    local rw = samemory.camera.pRwCamera
+    if rw == nil then return end -- no RenderWare camera yet (NULL pointer)
+    if cfg.drawDistanceOn then
+        if not distance.game_value then distance.game_value = rw.farplane end
+        rw.farplane = cfg.drawDistance
+    elseif distance.game_value then
+        rw.farplane = distance.game_value
+        distance.game_value = nil
     end
 end
 
-function tweak.restore()
-    if tweak.can_draw_distance and tweak.game_far_plane then
-        local rw = samemory.camera.pRwCamera
-        if rw ~= nil then rw.farplane = tweak.game_far_plane end
-    end
-    -- Take the hooks out so a reload does not leave the game calling into a closed script.
-    for _, original in ipairs({ tweak.aspect_original, tweak.crosshair_original }) do
-        if original and type(original.stop) == "function" then pcall(original.stop, original) end
-    end
+function distance.restore()
+    if not (distance.available and distance.game_value) then return end
+    local rw = samemory.camera.pRwCamera
+    if rw ~= nil then rw.farplane = distance.game_value end
 end
 
 --[[ Server events ]]-----------------------------------------------------------------------------
@@ -731,7 +626,6 @@ if has_imgui then
         tab = 1,
         drag = nil,     -- touch scroll in progress
         knobs = {},     -- switch animation state
-        peek = false,   -- a crosshair slider is being dragged
         cards = {},     -- card heights from the last frame
         inputs = {},    -- command text buffers
         width = 0,      -- usable width inside the current card
@@ -1027,91 +921,22 @@ if has_imgui then
         end)
     end
 
-    local function unavailable(what)
-        note(what .. " is not available: this MonetLoader build is missing the library it needs.")
-    end
-
-    -- A row of equal buttons; returns the index tapped, if any.
-    local function choice(id, labels, current)
-        local s = scale()
-        local gap = imgui.GetStyle().ItemSpacing.x
-        local width = (ui.width - gap * (#labels - 1)) / #labels
-        local picked
-        for index, label in ipairs(labels) do
-            if index > 1 then imgui.SameLine(0, gap) end
-            if button(label .. "##" .. id .. index, width, index == current) then picked = index end
-        end
-        return picked
-    end
-
-    -- Slider with fine -/+ steps. Dragging it fades the menu so the crosshair stays visible.
-    local function fine_slider(label, key, low, high, step)
-        local s = scale()
-        local gap = imgui.GetStyle().ItemSpacing.x
-        local small = 48 * s
-        imgui.Text(label)
-        imgui.PushItemWidth(ui.width - small * 2 - gap * 2)
-        float_box[0] = cfg[key]
-        if imgui.SliderFloat("##" .. key, float_box, low, high, "%.3f") then cfg[key] = float_box[0] end
-        if imgui.IsItemActive() then ui.peek = true end
-        if imgui.IsItemDeactivatedAfterEdit() then config.save() end
-        imgui.PopItemWidth()
-        imgui.SameLine(0, gap)
-        if imgui.Button((glyph("MINUS") or "-") .. "##less_" .. key, V2(small, imgui.GetFrameHeight())) then
-            cfg[key] = math.max(low, cfg[key] - step)
-            config.save()
-        end
-        imgui.SameLine(0, gap)
-        if imgui.Button((glyph("PLUS") or "+") .. "##more_" .. key, V2(small, imgui.GetFrameHeight())) then
-            cfg[key] = math.min(high, cfg[key] + step)
-            config.save()
-        end
-    end
-
     local function page_camera()
         card("fov", "Field of view", function()
             slider("Field of view", "fov", 70, 120, cfg.fov <= 70 and "Default (70)" or "%.0f")
             note("70 is the game's normal view. The sniper scope still zooms.")
         end)
-        card("aspect", "Aspect ratio", function()
-            if not tweak.can_aspect then unavailable("Aspect ratio") return end
-            slider("Stretch", "aspect", 1, 3, cfg.aspect <= 1.001 and "Default" or "%.1f", false, function()
-                tweak.refresh()
-            end)
-            note("Default leaves it to the game. While changed, it overrides the game's own setting.")
-        end)
-        card("sensitivity", "Aim sensitivity", function()
-            if not tweak.can_sensitivity then unavailable("Aim sensitivity") return end
-            option("sensitivity", "Use this sensitivity", "Overrides the game's own sensitivity while on.", "sensitivityOn")
-            if cfg.sensitivityOn then slider("Sensitivity", "sensitivity", 0, 100, "%.0f") end
-        end)
-        card("crosshair", "Crosshair position", function()
-            if not tweak.can_crosshair then unavailable("Crosshair position") return end
-            local picked = choice("crosshair", { "Game", "Auto", "Custom" }, cfg.crosshair + 1)
-            if picked then
-                cfg.crosshair = picked - 1
-                config.save()
-                tweak.refresh()
-            end
-            if cfg.crosshair == CROSSHAIR_OFF then
-                note("The game places the crosshair.")
-            elseif cfg.crosshair == CROSSHAIR_AUTO then
-                note("Moves the crosshair to match the aspect ratio above.")
-            else
-                note("Drag a slider and the menu fades so you can line it up.")
-                fine_slider("Horizontal", "crosshairX", 0.371, 0.671, 0.001)
-                fine_slider("Vertical", "crosshairY", 0.285, 0.585, 0.001)
-                if button("Back to default position") then
-                    cfg.crosshairX, cfg.crosshairY = GAME_CROSSHAIR_X, GAME_CROSSHAIR_Y
-                    config.save()
-                end
-            end
+        card("native", "In the game's Settings", function()
+            note("Crosshair position, aspect ratio and aim sensitivity are built into SA Mobile. Change them in the game's Settings.")
         end)
     end
 
     local function page_performance()
         card("distance", "Draw distance", function()
-            if not tweak.can_draw_distance then unavailable("Draw distance") return end
+            if not distance.available then
+                note("Draw distance is not available: this MonetLoader build is missing SAMemory.")
+                return
+            end
             option("distance", "Limit draw distance", "A shorter distance draws less of the city and raises FPS. Overrides the game's own setting while on.", "drawDistanceOn")
             if cfg.drawDistanceOn then slider("Distance", "drawDistance", 50, 900, "%.0f m") end
         end)
@@ -1212,8 +1037,7 @@ if has_imgui then
                 config.save()
                 paint()
                 cmd.register_all()
-                tweak.refresh()
-            end
+                        end
             imgui.TextDisabled("SA Mobile Tools " .. VERSION)
         end)
     end
@@ -1230,67 +1054,87 @@ if has_imgui then
     }
 
     --[[ Window ]]--------------------------------------------------------------------------------
+    -- Sidebar on the left (logo, name, pages), the open page on the right. On narrow screens the
+    -- sidebar keeps only the icons.
 
-    -- Pill tabs. Labels shrink to their icon when the screen is too narrow for both.
-    local function tab_strip(x, y, width, height)
+    local function nav_item(index, page, width, compact)
         local s = scale()
         local t = theme()
-        local draw = imgui.GetWindowDrawList()
-        imgui.SetCursorPos(V2(x, y))
-        local origin = imgui.GetCursorScreenPos()
-        draw:AddRectFilled(origin, V2(origin.x + width, origin.y + height), u32(V4(1, 1, 1, 0.05)), height / 2)
-        local inset = 4 * s
-        local tab_width = (width - inset * 2) / #PAGES
-        local tab_height = height - inset * 2
-        for index, page in ipairs(PAGES) do
-            imgui.SetCursorPos(V2(x + inset + (index - 1) * tab_width, y + inset))
-            local at = imgui.GetCursorScreenPos()
-            if imgui.InvisibleButton("##tab" .. index, V2(tab_width, tab_height)) and ui.tab ~= index then
-                ui.tab = index
-                ui.drag = nil
-            end
-            local active = ui.tab == index
-            if active then
-                draw:AddRectFilled(at, V2(at.x + tab_width, at.y + tab_height), u32(rgba(t.accent)), tab_height / 2)
-            end
-            local g = glyph(page.icon)
-            local text = g and (g .. "  " .. page.name) or page.name
-            if g and imgui.CalcTextSize(text).x > tab_width - 12 * s then text = g end
-            local size = imgui.CalcTextSize(text)
-            local ink = active and rgba(t.ink) or V4(0.72, 0.72, 0.76, 1)
-            draw:AddText(V2(at.x + (tab_width - size.x) / 2, at.y + (tab_height - size.y) / 2), u32(ink), text)
+        local height = 44 * s
+        local at = imgui.GetCursorScreenPos()
+        if imgui.InvisibleButton("##nav" .. index, V2(width, height)) and ui.tab ~= index then
+            ui.tab = index
+            ui.drag = nil
         end
+        local active = ui.tab == index
+        local draw = imgui.GetWindowDrawList()
+        if active then
+            draw:AddRectFilled(at, V2(at.x + width, at.y + height), u32(rgba(t.accent)), 12 * s)
+        elseif imgui.IsItemHovered() then
+            draw:AddRectFilled(at, V2(at.x + width, at.y + height), u32(V4(1, 1, 1, 0.05)), 12 * s)
+        end
+        local g = glyph(page.icon)
+        local ink = active and rgba(t.ink) or V4(0.72, 0.72, 0.76, 1)
+        local text = (compact and g) or (g and (g .. "   " .. page.name)) or page.name
+        local size = imgui.CalcTextSize(text)
+        local x = compact and (at.x + (width - size.x) / 2) or (at.x + 14 * s)
+        draw:AddText(V2(x, at.y + (height - size.y) / 2), u32(ink), text)
     end
 
-    local function header(margin, window_width)
+    local function sidebar(width, height, compact)
         local s = scale()
         local draw = imgui.GetWindowDrawList()
+        local origin = imgui.GetWindowPos()
+        -- Rounded on the left corners only (ImDrawCornerFlags TopLeft | BotLeft = 5).
+        draw:AddRectFilled(origin, V2(origin.x + width, origin.y + height), u32(V4(1, 1, 1, 0.035)), 20, 5)
+        draw:AddLine(V2(origin.x + width, origin.y), V2(origin.x + width, origin.y + height), u32(V4(1, 1, 1, 0.06)), 1)
+
+        local pad = 14 * s
         local logo_h = 40 * s
         local logo_w = logo_h * 98 / 112
-        imgui.SetCursorPos(V2(margin, margin))
+        local logo_x = compact and (width - logo_w) / 2 or pad + 4 * s
+        imgui.SetCursorPos(V2(logo_x, 18 * s))
         local at = imgui.GetCursorScreenPos()
         if ui.logo then
             draw:AddImage(ui.logo, at, V2(at.x + logo_w, at.y + logo_h))
         else
             draw:AddRectFilled(at, V2(at.x + logo_w, at.y + logo_h), u32(rgba(theme().accent)), 10 * s)
         end
-        local line = imgui.GetTextLineHeight()
-        imgui.SetCursorPos(V2(margin + logo_w + 12 * s, margin + math.max(0, (logo_h - line * 2 - 2 * s) / 2)))
-        imgui.BeginGroup()
-        imgui.Text("SA Mobile Tools")
-        imgui.TextDisabled("Version " .. VERSION)
-        imgui.EndGroup()
+        if not compact then
+            local line = imgui.GetTextLineHeight()
+            imgui.SetCursorPos(V2(logo_x + logo_w + 10 * s, 18 * s + math.max(0, (logo_h - line * 2 - 2 * s) / 2)))
+            imgui.BeginGroup()
+            imgui.Text("SA Mobile Tools")
+            imgui.TextDisabled("v" .. VERSION)
+            imgui.EndGroup()
+        end
 
+        local top = 18 * s + logo_h + 20 * s
+        imgui.SetCursorPos(V2(pad, top))
+        imgui.BeginChild("##nav", V2(width - pad * 2, height - top - pad), false)
+        for index, page in ipairs(PAGES) do nav_item(index, page, width - pad * 2, compact) end
+        imgui.EndChild()
+    end
+
+    -- Page title on the left, round close button on the right.
+    local function page_header(x, window_width)
+        local s = scale()
+        local draw = imgui.GetWindowDrawList()
         local size = 40 * s
-        imgui.SetCursorPos(V2(window_width - margin - size, margin))
-        local close_at = imgui.GetCursorScreenPos()
+        imgui.SetCursorPos(V2(x, 18 * s + (size - imgui.GetTextLineHeight() * 1.3) / 2))
+        imgui.SetWindowFontScale(1.3)
+        imgui.Text(PAGES[ui.tab].name)
+        imgui.SetWindowFontScale(1)
+
+        imgui.SetCursorPos(V2(window_width - 18 * s - size, 18 * s))
+        local at = imgui.GetCursorScreenPos()
         if imgui.InvisibleButton("##close", V2(size, size)) then ui.open[0] = false end
-        local center = V2(close_at.x + size / 2, close_at.y + size / 2)
+        local center = V2(at.x + size / 2, at.y + size / 2)
         draw:AddCircleFilled(center, size / 2, u32(V4(1, 1, 1, imgui.IsItemHovered() and 0.12 or 0.07)), 32)
         local mark = glyph("XMARK") or "X"
         local mark_size = imgui.CalcTextSize(mark)
         draw:AddText(V2(center.x - mark_size.x / 2, center.y - mark_size.y / 2), u32(V4(0.9, 0.9, 0.92, 1)), mark)
-        return logo_h
+        return 18 * s + size
     end
 
     -- Touch scrolling: a drag that starts on text or empty space moves the page.
@@ -1310,8 +1154,7 @@ if has_imgui then
         local screen_w, screen_h = getScreenResolution()
         local s = scale()
         imgui.GetIO().FontGlobalScale = s
-        imgui.GetStyle().Alpha = ui.peek and 0.05 or cfg.menuOpacity
-        ui.peek = false
+        imgui.GetStyle().Alpha = cfg.menuOpacity
         local width = math.min(900 * s, screen_w * 0.94)
         local height = math.min(580 * s, screen_h * 0.9)
         imgui.SetNextWindowPos(V2(screen_w / 2, screen_h / 2), imgui.Cond.Always, V2(0.5, 0.5))
@@ -1319,14 +1162,13 @@ if has_imgui then
         local flags = imgui.WindowFlags.NoTitleBar + imgui.WindowFlags.NoResize + imgui.WindowFlags.NoCollapse
             + imgui.WindowFlags.NoScrollbar + imgui.WindowFlags.NoMove + imgui.WindowFlags.NoScrollWithMouse
         if imgui.Begin("##samobile_tools", ui.open, flags) then
-            local margin = 20 * s
-            local logo_h = header(margin, width)
-            local tabs_y = margin + logo_h + 16 * s
-            local tabs_h = 48 * s
-            tab_strip(margin, tabs_y, width - margin * 2, tabs_h)
-            local page_y = tabs_y + tabs_h + 14 * s
-            imgui.SetCursorPos(V2(margin, page_y))
-            imgui.BeginChild("##page", V2(width - margin * 2, height - page_y - margin / 2), false)
+            local compact = width < 700 * s
+            local side = compact and 76 * s or 220 * s
+            sidebar(side, height, compact)
+            local x = side + 22 * s
+            local page_y = page_header(x, width) + 14 * s
+            imgui.SetCursorPos(V2(x, page_y))
+            imgui.BeginChild("##page", V2(width - x - 18 * s, height - page_y - 10 * s), false)
             ui.width = imgui.GetContentRegionAvail().x
             PAGES[ui.tab].draw()
             imgui.Dummy(V2(0, 8 * s))
@@ -1398,7 +1240,6 @@ function main()
     end
     audio.scan()
     cmd.register_all()
-    tweak.refresh()
     while not sampIsLocalPlayerSpawned() do wait(100) end
     say("Ready. Type " .. CHAT_VALUE .. cfg.commands.menu .. "{FFFFFF} or swipe the radar to open the menu.")
     while true do
@@ -1406,7 +1247,7 @@ function main()
         if cfg.radarSwipe and isWidgetSwipedRight(WIDGET_RADAR) then open_menu() end
         world.apply()
         camera.update()
-        tweak.tick()
+        distance.tick()
         audio.sweep()
     end
 end
@@ -1415,5 +1256,5 @@ function onScriptTerminate(script)
     if script ~= thisScript() then return end
     audio.stop_all()
     camera.restore()
-    tweak.restore()
+    distance.restore()
 end
