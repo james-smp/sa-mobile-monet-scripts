@@ -1,15 +1,16 @@
 script_name("SA Mobile Tools")
 script_author("SA Mobile")
-script_version("3.0.0")
-script_description("Hit markers, damage numbers, custom combat sounds, weather and time lock, field of view, chat tools and reconnect.")
+script_version("3.1.0")
+script_description("Hit markers, damage numbers, custom combat sounds, weather and time lock, field of view, aspect ratio, crosshair, sensitivity, draw distance, chat tools and reconnect.")
 
 --[[
     SA Mobile Tools 3
 
-    Companion script for the SA Mobile client (MonetLoader 3.8 + mimgui). It carries every
-    GameFixer feature that does not clash with the client. Crosshair position, aspect ratio,
-    aim sensitivity and draw distance are left out on purpose: the client handles them natively
-    in its own Settings, and hooking them from Lua crashes the game.
+    Companion script for the SA Mobile client (MonetLoader 3.8 + mimgui) with every GameFixer
+    feature. Aspect ratio, crosshair position, aim sensitivity and draw distance stay off until
+    turned on, because the client has its own settings for them; while on, the script's value
+    wins. Their hooks are installed only when first needed and always call the saved original,
+    never the hooked function, which is what made GameFixer recurse and crash.
 
     Settings live in monetloader/samobile/tools.json; v2 settings carry over.
 ]]
@@ -17,9 +18,11 @@ script_description("Hit markers, damage numbers, custom combat sounds, weather a
 local has_imgui, imgui = pcall(require, "mimgui")
 local has_events, sampev = pcall(require, "samp.events")
 local has_icons, fa = pcall(require, "fAwesome6_solid")
+local has_hook, monethook = pcall(require, "monethook")
+local has_memory, samemory = pcall(require, "SAMemory")
 local ffi = require("ffi")
 
-local VERSION = "3.0.0"
+local VERSION = "3.1.0"
 
 local WORK_DIR = getWorkingDirectory()
 local DATA_DIR = WORK_DIR .. "/samobile"
@@ -73,6 +76,14 @@ local DEFAULTS = {
     hour = -1,
     minute = 0,
     fov = 70,
+    aspect = 1.0,
+    crosshair = 0,
+    crosshairX = 0.5185,
+    crosshairY = 0.438,
+    sensitivityOn = false,
+    sensitivity = 100,
+    drawDistanceOn = false,
+    drawDistance = 900,
     reconnectDelay = 0,
     theme = 1,
     menuScale = 1.0,
@@ -422,6 +433,135 @@ function camera.restore()
     if cfg.fov > 70 then cameraSetLerpFov(70, 70, 1000, true) end
 end
 
+--[[ Game overrides ]]----------------------------------------------------------------------------
+-- Aspect ratio, crosshair position, aim sensitivity and draw distance. Each one is untouched
+-- until turned on. Hooks go in on first use and call the saved original pointer.
+
+local game = rawget(_G, "gta")
+
+if game then
+    pcall(ffi.cdef, [[
+        typedef struct RwRect RwRect;
+        typedef struct RwCamera RwCamera;
+        void _Z10CameraSizeP8RwCameraP6RwRectff(RwCamera *camera, RwRect *rect, float unk, float aspect);
+        float _ZN7CCamera22m_f3rdPersonCHairMultXE;
+        float _ZN7CCamera22m_f3rdPersonCHairMultYE;
+        void _ZN4CHud14DrawCrossHairsEv();
+        float AIMWEAPON_STICK_SENS;
+    ]])
+end
+
+local function symbol_ok(name)
+    return game ~= nil and (pcall(function() return game[name] end))
+end
+
+local tweak = {
+    can_aspect = has_hook and symbol_ok("_Z10CameraSizeP8RwCameraP6RwRectff"),
+    can_crosshair = has_hook and symbol_ok("_ZN4CHud14DrawCrossHairsEv") and symbol_ok("_ZN7CCamera22m_f3rdPersonCHairMultXE"),
+    can_sensitivity = symbol_ok("AIMWEAPON_STICK_SENS"),
+    can_draw_distance = false,
+    aspect_original = nil,
+    crosshair_original = nil,
+    game_far_plane = nil,
+}
+
+local GAME_CROSSHAIR_X, GAME_CROSSHAIR_Y = 0.5185, 0.438
+local CROSSHAIR_OFF, CROSSHAIR_AUTO, CROSSHAIR_CUSTOM = 0, 1, 2
+
+-- Crosshair height that lines up with the aim point at each aspect ratio (GameFixer's table).
+local AUTO_CROSSHAIR_Y = {
+    [10] = 0.438, [11] = 0.448, [12] = 0.452, [13] = 0.455, [14] = 0.460, [15] = 0.463,
+    [16] = 0.465, [17] = 0.467, [18] = 0.470, [19] = 0.470, [20] = 0.472, [21] = 0.474,
+    [22] = 0.475, [23] = 0.476, [24] = 0.477, [25] = 0.478, [26] = 0.478, [27] = 0.478,
+    [28] = 0.479, [29] = 0.480, [30] = 0.481,
+}
+
+if has_memory then
+    tweak.can_draw_distance = pcall(function()
+        samemory.require("CCamera")
+        assert(samemory.camera ~= nil)
+    end)
+end
+
+function tweak.crosshair_target()
+    if cfg.crosshair == CROSSHAIR_CUSTOM then return cfg.crosshairX, cfg.crosshairY end
+    if cfg.crosshair == CROSSHAIR_AUTO then
+        local step = math.max(10, math.min(30, math.floor(cfg.aspect * 10 + 0.5)))
+        return step == 30 and 0.519 or GAME_CROSSHAIR_X, AUTO_CROSSHAIR_Y[step]
+    end
+    return nil
+end
+
+function tweak.hook_aspect()
+    if tweak.aspect_original or not tweak.can_aspect then return end
+    local ok, original = pcall(function()
+        local saved
+        saved = monethook.new("void(*)(RwCamera *camera, RwRect *rect, float unk, float aspect)",
+            function(camera_ptr, rect, unk, aspect)
+                local ratio = cfg.aspect
+                if ratio > 1.001 then aspect = 2.1 / ratio end
+                return saved(camera_ptr, rect, unk, aspect)
+            end,
+            ffi.cast("uintptr_t", ffi.cast("void*", game._Z10CameraSizeP8RwCameraP6RwRectff)))
+        return saved
+    end)
+    if ok then tweak.aspect_original = original else tweak.can_aspect = false end
+end
+
+function tweak.hook_crosshair()
+    if tweak.crosshair_original or not tweak.can_crosshair then return end
+    local ok, original = pcall(function()
+        local saved
+        saved = monethook.new("void(*)()", function()
+            local x, y = tweak.crosshair_target()
+            if not x then return saved() end
+            local old_x, old_y = game._ZN7CCamera22m_f3rdPersonCHairMultXE, game._ZN7CCamera22m_f3rdPersonCHairMultYE
+            game._ZN7CCamera22m_f3rdPersonCHairMultXE = x
+            game._ZN7CCamera22m_f3rdPersonCHairMultYE = y
+            saved()
+            game._ZN7CCamera22m_f3rdPersonCHairMultXE = old_x
+            game._ZN7CCamera22m_f3rdPersonCHairMultYE = old_y
+        end, ffi.cast("uintptr_t", ffi.cast("void*", game._ZN4CHud14DrawCrossHairsEv)))
+        return saved
+    end)
+    if ok then tweak.crosshair_original = original else tweak.can_crosshair = false end
+end
+
+-- Installs the hooks the saved settings need. Called once at start and after each change.
+function tweak.refresh()
+    if cfg.aspect > 1.001 then tweak.hook_aspect() end
+    if cfg.crosshair ~= CROSSHAIR_OFF then tweak.hook_crosshair() end
+end
+
+-- Values the game may reset on its own are written every frame while their option is on.
+function tweak.tick()
+    if cfg.sensitivityOn and tweak.can_sensitivity then
+        game.AIMWEAPON_STICK_SENS = 0.001 + cfg.sensitivity / 3000
+    end
+    if tweak.can_draw_distance then
+        local rw = samemory.camera.pRwCamera
+        if rw == nil then return end -- no RenderWare camera yet (NULL pointer)
+        if cfg.drawDistanceOn then
+            if not tweak.game_far_plane then tweak.game_far_plane = rw.farplane end
+            rw.farplane = cfg.drawDistance
+        elseif tweak.game_far_plane then
+            rw.farplane = tweak.game_far_plane
+            tweak.game_far_plane = nil
+        end
+    end
+end
+
+function tweak.restore()
+    if tweak.can_draw_distance and tweak.game_far_plane then
+        local rw = samemory.camera.pRwCamera
+        if rw ~= nil then rw.farplane = tweak.game_far_plane end
+    end
+    -- Take the hooks out so a reload does not leave the game calling into a closed script.
+    for _, original in ipairs({ tweak.aspect_original, tweak.crosshair_original }) do
+        if original and type(original.stop) == "function" then pcall(original.stop, original) end
+    end
+end
+
 --[[ Server events ]]-----------------------------------------------------------------------------
 
 if has_events then
@@ -591,6 +731,7 @@ if has_imgui then
         tab = 1,
         drag = nil,     -- touch scroll in progress
         knobs = {},     -- switch animation state
+        peek = false,   -- a crosshair slider is being dragged
         cards = {},     -- card heights from the last frame
         inputs = {},    -- command text buffers
         width = 0,      -- usable width inside the current card
@@ -886,13 +1027,93 @@ if has_imgui then
         end)
     end
 
+    local function unavailable(what)
+        note(what .. " is not available: this MonetLoader build is missing the library it needs.")
+    end
+
+    -- A row of equal buttons; returns the index tapped, if any.
+    local function choice(id, labels, current)
+        local s = scale()
+        local gap = imgui.GetStyle().ItemSpacing.x
+        local width = (ui.width - gap * (#labels - 1)) / #labels
+        local picked
+        for index, label in ipairs(labels) do
+            if index > 1 then imgui.SameLine(0, gap) end
+            if button(label .. "##" .. id .. index, width, index == current) then picked = index end
+        end
+        return picked
+    end
+
+    -- Slider with fine -/+ steps. Dragging it fades the menu so the crosshair stays visible.
+    local function fine_slider(label, key, low, high, step)
+        local s = scale()
+        local gap = imgui.GetStyle().ItemSpacing.x
+        local small = 48 * s
+        imgui.Text(label)
+        imgui.PushItemWidth(ui.width - small * 2 - gap * 2)
+        float_box[0] = cfg[key]
+        if imgui.SliderFloat("##" .. key, float_box, low, high, "%.3f") then cfg[key] = float_box[0] end
+        if imgui.IsItemActive() then ui.peek = true end
+        if imgui.IsItemDeactivatedAfterEdit() then config.save() end
+        imgui.PopItemWidth()
+        imgui.SameLine(0, gap)
+        if imgui.Button((glyph("MINUS") or "-") .. "##less_" .. key, V2(small, imgui.GetFrameHeight())) then
+            cfg[key] = math.max(low, cfg[key] - step)
+            config.save()
+        end
+        imgui.SameLine(0, gap)
+        if imgui.Button((glyph("PLUS") or "+") .. "##more_" .. key, V2(small, imgui.GetFrameHeight())) then
+            cfg[key] = math.min(high, cfg[key] + step)
+            config.save()
+        end
+    end
+
     local function page_camera()
         card("fov", "Field of view", function()
             slider("Field of view", "fov", 70, 120, cfg.fov <= 70 and "Default (70)" or "%.0f")
             note("70 is the game's normal view. The sniper scope still zooms.")
         end)
-        card("native", "In the game's Settings", function()
-            note("Crosshair position, aspect ratio, aim sensitivity and draw distance are built into SA Mobile. Change them in the game's Settings.")
+        card("aspect", "Aspect ratio", function()
+            if not tweak.can_aspect then unavailable("Aspect ratio") return end
+            slider("Stretch", "aspect", 1, 3, cfg.aspect <= 1.001 and "Default" or "%.1f", false, function()
+                tweak.refresh()
+            end)
+            note("Default leaves it to the game. While changed, it overrides the game's own setting.")
+        end)
+        card("sensitivity", "Aim sensitivity", function()
+            if not tweak.can_sensitivity then unavailable("Aim sensitivity") return end
+            option("sensitivity", "Use this sensitivity", "Overrides the game's own sensitivity while on.", "sensitivityOn")
+            if cfg.sensitivityOn then slider("Sensitivity", "sensitivity", 0, 100, "%.0f") end
+        end)
+        card("crosshair", "Crosshair position", function()
+            if not tweak.can_crosshair then unavailable("Crosshair position") return end
+            local picked = choice("crosshair", { "Game", "Auto", "Custom" }, cfg.crosshair + 1)
+            if picked then
+                cfg.crosshair = picked - 1
+                config.save()
+                tweak.refresh()
+            end
+            if cfg.crosshair == CROSSHAIR_OFF then
+                note("The game places the crosshair.")
+            elseif cfg.crosshair == CROSSHAIR_AUTO then
+                note("Moves the crosshair to match the aspect ratio above.")
+            else
+                note("Drag a slider and the menu fades so you can line it up.")
+                fine_slider("Horizontal", "crosshairX", 0.371, 0.671, 0.001)
+                fine_slider("Vertical", "crosshairY", 0.285, 0.585, 0.001)
+                if button("Back to default position") then
+                    cfg.crosshairX, cfg.crosshairY = GAME_CROSSHAIR_X, GAME_CROSSHAIR_Y
+                    config.save()
+                end
+            end
+        end)
+    end
+
+    local function page_performance()
+        card("distance", "Draw distance", function()
+            if not tweak.can_draw_distance then unavailable("Draw distance") return end
+            option("distance", "Limit draw distance", "A shorter distance draws less of the city and raises FPS. Overrides the game's own setting while on.", "drawDistanceOn")
+            if cfg.drawDistanceOn then slider("Distance", "drawDistance", 50, 900, "%.0f m") end
         end)
     end
 
@@ -991,6 +1212,7 @@ if has_imgui then
                 config.save()
                 paint()
                 cmd.register_all()
+                tweak.refresh()
             end
             imgui.TextDisabled("SA Mobile Tools " .. VERSION)
         end)
@@ -1001,6 +1223,7 @@ if has_imgui then
         { name = "Sounds",   icon = "VOLUME_HIGH", draw = page_sounds },
         { name = "World",    icon = "CLOUD_SUN",   draw = page_world },
         { name = "Camera",   icon = "CAMERA",      draw = page_camera },
+        { name = "Boost FPS", icon = "ROCKET",     draw = page_performance },
         { name = "Chat",     icon = "COMMENTS",    draw = page_chat },
         { name = "Commands", icon = "TERMINAL",    draw = page_commands },
         { name = "Settings", icon = "GEAR",        draw = page_settings },
@@ -1087,7 +1310,8 @@ if has_imgui then
         local screen_w, screen_h = getScreenResolution()
         local s = scale()
         imgui.GetIO().FontGlobalScale = s
-        imgui.GetStyle().Alpha = cfg.menuOpacity
+        imgui.GetStyle().Alpha = ui.peek and 0.05 or cfg.menuOpacity
+        ui.peek = false
         local width = math.min(900 * s, screen_w * 0.94)
         local height = math.min(580 * s, screen_h * 0.9)
         imgui.SetNextWindowPos(V2(screen_w / 2, screen_h / 2), imgui.Cond.Always, V2(0.5, 0.5))
@@ -1174,6 +1398,7 @@ function main()
     end
     audio.scan()
     cmd.register_all()
+    tweak.refresh()
     while not sampIsLocalPlayerSpawned() do wait(100) end
     say("Ready. Type " .. CHAT_VALUE .. cfg.commands.menu .. "{FFFFFF} or swipe the radar to open the menu.")
     while true do
@@ -1181,6 +1406,7 @@ function main()
         if cfg.radarSwipe and isWidgetSwipedRight(WIDGET_RADAR) then open_menu() end
         world.apply()
         camera.update()
+        tweak.tick()
         audio.sweep()
     end
 end
@@ -1189,4 +1415,5 @@ function onScriptTerminate(script)
     if script ~= thisScript() then return end
     audio.stop_all()
     camera.restore()
+    tweak.restore()
 end
